@@ -1,0 +1,9 @@
+data/db.json
+data/db.json.tmp
+data/secret.key
+node_modules
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store

@@ -1,0 +1,16 @@
+{
+  "name": "loki-cgpa-calc",
+  "version": "1.0.0",
+  "description": "LOKI_CGPA CALC \u2014 GPA & CGPA calculator with account holders, a creator studio and Google Sheets sync. Built by LOKESH B.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/run.mjs && node test/supabase-smoke.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "author": "LOKESH B",
+  "license": "UNLICENSED"
+}

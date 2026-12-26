@@ -1,6 +1,7 @@
 // Creator Studio — full control: stats, every account (no password needed), calculations, creator page,
 // intro/site settings, syllabus + grade scale, Google Sheet connection and security.
-import { h, btn, field, selectEl, toggle, toast, openModal, confirmDialog, avatar, fileToDataUrl, fmtDate, fmtDateTime, relTime, copyText, debounce, countUp } from '../ui.js';
+import { h, btn, field, selectEl, toggle, toast, openModal, confirmDialog, avatar, fmtDate, fmtDateTime, relTime, copyText, debounce, countUp } from '../ui.js';
+import { uploadCreatorPhoto } from '../storage-upload.js';
 import { state, api, refreshMe, refreshConfig, navigate } from '../store.js';
 import { shell, pageHead, identityFields, creatorCard } from '../components.js';
 import { GRADES, gpaFromRows, cgpaFromSemesters, semCredits, round2 } from '../calc.js';
@@ -177,19 +178,19 @@ async function creatorPage() {
   const gh = h('input', { class: 'input', value: p.links.github || '', placeholder: 'https://github.com/…', maxlength: 120 });
   const li = h('input', { class: 'input', value: p.links.linkedin || '', placeholder: 'https://linkedin.com/in/…', maxlength: 120 });
   const em = h('input', { class: 'input', value: p.links.email || '', placeholder: 'you@example.com', maxlength: 120 });
-  const picker = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/avif,image/heic', hidden: true });
+  const picker = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', hidden: true });
   const preview = h('div');
   const draw = () => preview.replaceChildren(creatorCard({ ...p, name: name.value || 'Your name', role: role.value, intro: intro.value, philosophy: philosophy.value, why: why.value, links: { github: gh.value, linkedin: li.value, email: em.value } }, { heading: 'Live preview' }));
   [name, role, intro, philosophy, why, gh, li, em].forEach((el) => el.addEventListener('input', debounce(draw, 150)));
-  picker.addEventListener('change', async () => { const f = picker.files[0]; picker.value = ''; if (!f) return; try { p.photo = await fileToDataUrl(f, 640, 0.88); draw(); toast('Photo ready — press Save to publish it'); } catch (e) { toast(e.message, 'error'); } });
+  picker.addEventListener('change', async () => { const f = picker.files[0]; picker.value = ''; if (!f) return; try { const result = await uploadCreatorPhoto(f); p.photo = result.photoUrl || ''; draw(); await refreshConfig(); toast('Creator photo uploaded', 'ok'); } catch (e) { toast(e.message, 'error'); } });
   draw();
   return h('div', { class: 'stack lg' },
     pageHead('Creator page', 'Edit the public creator page', 'This is what visitors see on the “Creator” page and on the thank-you page after every calculation. Only you can edit it here.'),
     h('div', { class: 'card stack' },
-      h('div', { class: 'row' }, picker, btn('Choose photo from gallery', { variant: 'primary', onClick: () => picker.click() }), btn('Remove photo', { variant: 'ghost', onClick: () => { p.photo = ''; draw(); } })),
+      h('div', { class: 'row' }, picker, btn('Choose photo from gallery', { variant: 'primary', onClick: () => picker.click() }), btn('Remove photo', { variant: 'ghost', onClick: async () => { try { await api('/storage/creator-photo', { method: 'DELETE' }); p.photo = ''; draw(); await refreshConfig(); toast('Creator photo removed'); } catch (e) { toast(e.message, 'error'); } } })),
       h('div', { class: 'form-grid' }, field('Name', name), field('Role / title', role), h('div', { class: 'full' }, field('Short intro', intro)), h('div', { class: 'full' }, field('Philosophy', philosophy)), h('div', { class: 'full' }, field('Why I built LOKI_CGPA CALC', why)), field('GitHub link', gh), field('LinkedIn link', li), field('Contact email', em)),
       h('div', { class: 'row' }, btn('Save creator page', { variant: 'primary', onClick: async () => {
-        try { await api('/creator/profile', { method: 'PUT', body: { name: name.value, role: role.value, intro: intro.value, philosophy: philosophy.value, why: why.value, photo: p.photo, links: { github: gh.value, linkedin: li.value, email: em.value } } }); await refreshConfig(); emitAuth(); toast('Creator page published', 'ok'); } catch (e) { toast(e.message, 'error'); }
+        try { await api('/creator/profile', { method: 'PUT', body: { name: name.value, role: role.value, intro: intro.value, philosophy: philosophy.value, why: why.value, links: { github: gh.value, linkedin: li.value, email: em.value } } }); await refreshConfig(); emitAuth(); toast('Creator page published', 'ok'); } catch (e) { toast(e.message, 'error'); }
       } }), btn('View public page', { variant: 'ghost', href: '#/creator-profile' }))),
     preview);
 }
@@ -282,7 +283,7 @@ async function sheet() {
   paintStatus(st0);
   const refresh = async () => paintStatus((await api('/creator/sheets')).status);
   return h('div', { class: 'stack lg' },
-    pageHead('Google Sheet', 'Automatic backup to your Google Sheet', 'Every account (username, details, password hash), saved calculation and usage-log entry is written to your sheet automatically, a few seconds after it happens.'),
+    pageHead('Google Sheet', 'Automatic backup to your Google Sheet', 'Account profile details, saved calculations, anonymized public usage logs and creator settings are backed up to your sheet automatically. Passwords and password hashes are never exported.'),
     h('div', { class: 'card stack' }, h('h3', null, 'Connection'), statusBox, h('div', { class: 'form-grid' }, h('div', { class: 'full' }, field('Web App URL', url)), field('Secret', secret, { hint: 'Must match SECRET in the Apps Script.' })),
       h('div', { class: 'row' },
         btn('Save', { variant: 'primary', onClick: async () => { try { const r = await api('/creator/sheets', { method: 'PUT', body: { ...(url.value.trim() ? { url: url.value.trim() } : {}), ...(secret.value ? { secret: secret.value } : {}) } }); paintStatus(r.status); url.value = secret.value = ''; toast('Saved — now press Test connection', 'ok'); } catch (e) { toast(e.message, 'error'); } } }),
@@ -293,9 +294,9 @@ async function sheet() {
         h('li', null, 'Create a Google Sheet, then open ', h('b', null, 'Extensions › Apps Script'), '.'),
         h('li', null, 'Press the button below to copy the script, paste it over the sample code, and change ', h('code', null, 'SECRET'), ' to a long random phrase.'),
         h('li', null, h('b', null, 'Deploy › New deployment › Web app'), ' — Execute as ', h('b', null, 'Me'), ', access ', h('b', null, 'Anyone'), '. Authorize, then copy the Web App URL.'),
-        h('li', null, 'Paste the URL and the same secret above, press ', h('b', null, 'Save'), ' then ', h('b', null, 'Test connection'), '. Tabs ', h('b', null, 'Accounts'), ', ', h('b', null, 'Records'), ', ', h('b', null, 'PublicLog'), ' and ', h('b', null, 'Creator'), ' are created for you, and profile photos are saved to a private Google Drive folder with a link in the sheet.')),
+        h('li', null, 'Paste the URL and the same secret above, press ', h('b', null, 'Save'), ' then ', h('b', null, 'Test connection'), '. Tabs ', h('b', null, 'Accounts'), ', ', h('b', null, 'Records'), ', ', h('b', null, 'PublicLog'), ' and ', h('b', null, 'Creator'), ' are created for you, and profile photos stay in private Supabase Storage; Google Sheets receives metadata only.')),
       h('div', { class: 'row' }, btn('Copy Apps Script', { variant: 'primary', onClick: async () => copyText((await api('/creator/apps-script')).code) })),
-      h('div', { class: 'notice' }, h('b', null, 'About passwords: '), 'the sheet stores a salted hash of each password, never the password itself, so a leaked sheet cannot expose students’ real passwords. Use “Password” in Accounts to set a new one for any student.')));
+      h('div', { class: 'notice' }, h('b', null, 'About passwords: '), 'passwords and password hashes are not stored in Google Sheets. Authentication data remains in the app database. Use “Password” in Accounts to reset a students password when needed.')));
 }
 
 /* ====================================================================== security */

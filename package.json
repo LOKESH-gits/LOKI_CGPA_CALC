@@ -6,11 +6,20 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "test": "node test/run.mjs && node test/supabase-smoke.mjs"
+    "test": "node test/run.mjs && node test/supabase-smoke.mjs && node test/storage-upload.mjs && node test/creator-storage.mjs"
   },
   "engines": {
     "node": ">=20"
   },
   "author": "LOKESH B",
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "dependencies": {
+    "tus-js-client": "^4.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
 }

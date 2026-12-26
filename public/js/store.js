@@ -19,7 +19,14 @@ export async function api(path, { method = 'GET', body } = {}) {
 }
 
 export async function refreshMe() {
-  try { state.me = await api('/me'); } catch { state.me = { role: null }; }
+  try {
+    state.me = await api('/me');
+    // publicUser deliberately returns photo:'' so private Storage paths never leave the server.
+    // Fetch a short-lived signed URL for every authenticated user, including creator impersonation.
+    if (state.me?.role === 'user' && state.me.user) {
+      try { state.me.user.photo = (await api('/me/photo')).photoUrl || ''; } catch { state.me.user.photo = ''; }
+    }
+  } catch { state.me = { role: null }; }
   return state.me;
 }
 export async function refreshConfig() { state.config = await api('/config'); return state.config; }

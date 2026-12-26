@@ -162,6 +162,16 @@ try {
   // creator
   x = await call('POST', '/api/auth/login', { username: 'boss', password: 'Creator123', role: 'creator' }, 'creator');
   ok(x.status === 200, 'creator logs in');
+  x = await call('POST', '/api/storage/creator-upload', { contentType: 'image/png', size: 128 }, 'user');
+  ok(x.status === 401, 'account holder cannot request creator photo upload tickets');
+  x = await call('POST', '/api/storage/creator-upload', { contentType: 'image/gif', size: 128 }, 'creator');
+  ok(x.status === 400, 'creator upload rejects unsupported image formats before storage access');
+  x = await call('POST', '/api/storage/creator-upload/complete', { ticket: 'invalid-ticket' }, 'creator');
+  ok(x.status === 403, 'creator upload completion rejects invalid signed tickets');
+  x = await call('DELETE', '/api/storage/creator-photo', null, 'creator');
+  ok(x.status === 200, 'creator photo removal route is available to the creator');
+  x = await call('DELETE', '/api/storage/profile-photo', null, 'user');
+  ok(x.status === 200, 'account holder photo removal route is available to the account holder');
   x = await call('GET', '/api/creator/stats', null, 'creator');
   ok(x.json.accounts === 1 && x.json.counters.public.gpa === 1 && x.json.records === 2, 'creator stats: 1 account, 1 public GPA calc, 2 saved records');
   x = await call('GET', '/api/creator/users', null, 'creator');
@@ -191,7 +201,7 @@ try {
   x = await call('PUT', '/api/creator/profile', { name: 'LOKESH B', role: 'Creator', intro: 'hi', links: { github: 'https://github.com/LOKESH-gits' } }, 'creator');
   ok(x.status === 200 && x.json.creator.links.github.includes('LOKESH-gits'), 'creator edits the public creator page');
   x = await call('PUT', '/api/creator/profile', { photo: 'data:text/html;base64,PHNjcmlwdD4=' }, 'creator');
-  ok(x.status === 400, 'non-image "photo" payload rejected');
+  ok(x.status === 400, 'creator profile rejects direct photo data and requires secure upload');
   x = await call('PUT', '/api/creator/syllabus', { dept: 'ECE', sem: 1, courses: [{ code: 'ECA101', title: 'Circuit Theory', credits: 4 }, { code: 'ECA102', title: 'Lab', credits: 2 }], printedTotal: 6 }, 'creator');
   ok(x.status === 200 && x.json.syllabus.ECE.sems[1].courses.length === 2 && !x.json.syllabus.ECE.pending, 'creator can still override a semester of any syllabus');
   x = await call('PUT', '/api/creator/syllabus', { dept: 'ECE', sem: 1, reset: true }, 'creator');
@@ -212,10 +222,10 @@ try {
   x = await call('POST', '/api/creator/sheets/resync', null, 'creator');
   ok(x.status === 200 && /1 accounts/.test(x.json.message), 'full resync sends everything');
 
-  // photos + descriptions: stored on the server and mirrored to Google Sheet / Drive
+  // Profile metadata is synced; photo bytes are accepted only through signed TUS upload.
   const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mP8z8BQz0AEYBxVSF+FABJADq0/1WX3AAAAAElFTkSuQmCC';
-  x = await call('PUT', '/api/me/profile', { bio: 'Third-year IT, love cybersecurity.', photo: PNG, profilePublic: true }, 'user');
-  ok(x.status === 200 && x.json.user.bio.startsWith('Third-year') && x.json.user.photo === PNG, 'account holder saves a description and a profile photo');
+  x = await call('PUT', '/api/me/profile', { bio: 'Third-year IT, love cybersecurity.', profilePublic: true }, 'user');
+  ok(x.status === 200 && x.json.user.bio.startsWith('Third-year') && x.json.user.photo === '', 'account holder saves profile description without raw photo data');
 
   // Public profile visibility is an allow-listed projection; account data stays private.
   x = await call('GET', '/api/profiles');
@@ -223,7 +233,7 @@ try {
   ok(x.status === 200 && listedProfile?.bio.startsWith('Third-year') && !('photo' in listedProfile), 'public directory lists only lightweight public profile details');
   ok(listedProfile && !['regNo', 'email', 'phone', 'status', 'username', 'passHash'].some((k) => k in listedProfile), 'public directory omits register number, contact details and account identifiers');
   x = await call('GET', `/api/profiles/${uidA}`);
-  ok(x.status === 200 && x.json.profile.name === 'Lokesh Edited' && x.json.profile.photo === PNG && !('regNo' in x.json.profile), 'public profile detail shows photo but excludes private account fields');
+  ok(x.status === 200 && x.json.profile.name === 'Lokesh Edited' && x.json.profile.photo === '' && !('regNo' in x.json.profile), 'public profile detail excludes private account fields and raw Storage paths');
 
   // A second account must never see or alter the first account's private records.
   x = await call('POST', '/api/auth/signup', { username: 'other_student', password: 'student123', name: 'Other Student', regNo: '24TH0099', dept: 'CSE', year: 2 }, 'user2');
@@ -248,23 +258,20 @@ try {
   ok(x.status === 404, 'hidden profile cannot be opened by direct URL');
   x = await call('PUT', '/api/me/profile', { profilePublic: true }, 'user');
   ok(x.status === 200, 'account holder can make their profile public again');
-  x = await call('PUT', '/api/creator/profile', { intro: 'Creator intro text', philosophy: 'Verify every number', why: 'Built to save time', photo: PNG }, 'creator');
-  ok(x.status === 200 && x.json.creator.photo === PNG && x.json.creator.why === 'Built to save time', 'creator saves photo, intro, philosophy and why-built');
+  x = await call('PUT', '/api/creator/profile', { intro: 'Creator intro text', philosophy: 'Verify every number', why: 'Built to save time' }, 'creator');
+  ok(x.status === 200 && x.json.creator.why === 'Built to save time', 'creator saves page text without photo payloads');
   x = await call('GET', '/api/config');
-  ok(x.json.creator?.photo === PNG && x.json.creator.philosophy === 'Verify every number', 'public creator page shows the saved photo and text (read-only for visitors)');
+  ok(x.json.creator?.photo === '' && x.json.creator.philosophy === 'Verify every number', 'public creator config exposes no raw Storage path when no photo is set');
   x = await call('PUT', '/api/creator/profile', { intro: 'hacked' });
   ok(x.status === 401, 'visitors cannot edit the creator page');
   await wait(1500);
   const acctRow = sheetHits.filter((h) => h.action === 'upsert' && h.data?.sheet === 'Accounts' && h.data.row[1] === 'lokesh_01').pop();
-  ok(acctRow && acctRow.data.row[11] === 'Third-year IT, love cybersecurity.' && acctRow.data.row[12] === '@keep' && !JSON.stringify(acctRow).includes('base64'), 'Accounts row carries the bio and never the raw image');
-  const uPhoto = sheetHits.filter((h) => h.action === 'photo' && h.data.sheet === 'Accounts').pop();
-  ok(uPhoto && uPhoto.data.dataUrl === PNG && uPhoto.data.col === 'photo', 'account photo is sent as a Drive upload job');
+  ok(acctRow && acctRow.data.row[11] === 'Third-year IT, love cybersecurity.' && acctRow.data.row[12] === '' && !JSON.stringify(acctRow).includes('base64'), 'Accounts row carries metadata only and leaves photo metadata empty');
   const cRows = Object.fromEntries(sheetHits.filter((h) => h.action === 'upsert' && h.data?.sheet === 'Creator').map((h) => [h.data.id, h.data.row[1]]));
-  ok(cRows.intro === 'Creator intro text' && cRows.philosophy === 'Verify every number' && cRows.why === 'Built to save time' && cRows.photo === '@keep', 'Creator tab receives the page text');
-  ok(sheetHits.some((h) => h.action === 'photo' && h.data.sheet === 'Creator' && h.data.dataUrl === PNG), 'creator photo is sent as a Drive upload job');
-  x = await call('PUT', '/api/me/profile', { photo: '' }, 'user');
-  await wait(900);
-  ok(sheetHits.filter((h) => h.action === 'photo' && h.data.sheet === 'Accounts').pop()?.data.clear === true, 'removing a photo clears it from Drive/Sheet');
+  ok(cRows.intro === 'Creator intro text' && cRows.philosophy === 'Verify every number' && cRows.why === 'Built to save time' && !Object.hasOwn(cRows, 'photo'), 'Creator tab receives text metadata only');
+  x = await call('PUT', '/api/me/profile', { photo: PNG }, 'user');
+  ok(x.status === 400, 'account profile rejects Base64 photo data and requires secure upload');
+  ok(!sheetHits.some((h) => h.action === 'photo'), 'Google Sheets sync never queues Drive photo jobs');
 
   // delete flows
   x = await call('DELETE', `/api/creator/users/${uidA}`, null, 'creator');

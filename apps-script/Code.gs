@@ -1,19 +1,18 @@
 /**
- * LOKI_CGPA CALC — Google Sheets + Google Drive backend (Google Apps Script Web App)
+ * LOKI_CGPA CALC — Google Sheets metadata backend (Google Apps Script Web App)
  *
  * WHAT IT STORES
  *   Sheet tab "Accounts"  : every account holder — username, name, register no, department, year,
- *                           email, phone, status, created/updated time, bio (their description) and photo (Drive link)
+ *                           email, phone, status, created/updated time, bio (their description) and an empty photo metadata column
  *   Sheet tab "Records"   : every saved GPA / CGPA result of account holders (with the per-subject details)
  *   Sheet tab "PublicLog" : every calculation made by public (not-signed-in) users
- *   Sheet tab "Creator"   : the creator account + creator page (name, role, intro, philosophy, why-built, links, photo link)
- *   Drive folder "LOKI_CGPA_CALC Photos" : the actual profile photos (account holders + creator). Private to you.
+ *   Sheet tab "Creator"   : the creator account + creator page (name, role, intro, philosophy, why-built and links)
+ *   Profile photos remain in private Supabase Storage; no photo bytes or links are sent to Sheets.
  *
  * SETUP (3 minutes)
  *  1. Create a Google Sheet (any name). Open  Extensions > Apps Script.
  *  2. Delete the sample code, paste this whole file, and change SECRET below to a long random phrase.
- *  3. Press Run once on the function  setup  and accept the permission screen (Sheets + Drive). This creates the
- *     four tabs and the photo folder.
+ *  3. Press Run once on the function  setup  and accept the permission screen (Sheets). This creates the four tabs.
  *  4. Deploy > New deployment > type "Web app".   Execute as: Me     Who has access: Anyone
  *     Copy the Web App URL (ends with /exec).
  *  5. In Creator Studio > Google Sheet paste the URL and the SAME secret, Save, then "Test connection" and "Send everything now".
@@ -22,14 +21,12 @@
  * SECURITY NOTES
  *  - Authentication credentials and password hashes are never sent to this sheet.
  *  - Every request must carry SECRET, otherwise nothing is written. Do not share the secret or the sheet publicly.
- *  - Photos stay private in your Drive (the Sheet only holds a link that opens for you, the owner).
+ *  - Photos stay in private Supabase Storage. Sheets receives metadata only.
  */
-var SECRET = 'CHANGE-ME-to-a-long-random-phrase';
-var PHOTO_FOLDER = 'LOKI_CGPA_CALC Photos';
-var KEEP = '@keep';                        // a cell value meaning "leave what is already there"
+var SECRET = 'REPLACE_WITH_YOUR_PRIVATE_SECRET';
 
 var HEADERS = {
-  Accounts: ['id', 'username', 'name', 'registerNo', 'department', 'year', 'email', 'phone', 'status', 'createdAt', 'updatedAt', 'bio', 'photo'],
+  Accounts: ['id', 'username', 'name', 'registerNo', 'department', 'year', 'email', 'phone', 'status', 'createdAt', 'updatedAt', 'bio', 'photoMetadata'],
   Records: ['id', 'userId', 'username', 'type', 'name', 'registerNo', 'department', 'year', 'semester', 'credits', 'gradePoints', 'result', 'percent', 'savedAt', 'details'],
   PublicLog: ['id', 'time', 'source', 'type', 'name', 'registerNo', 'department', 'year', 'semester', 'credits', 'result'],
   Creator: ['key', 'value', 'updatedAt']
@@ -40,9 +37,30 @@ function setup() {
   if (!SECRET || SECRET === 'CHANGE-ME-to-a-long-random-phrase') throw new Error('Set a unique random SECRET before running setup().');
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   Object.keys(HEADERS).forEach(function (n) { sheet_(ss, n); });
-  var f = folder_();
+  sanitizeLegacyPhotoData_();
   sanitizeLegacyPublicLog_();
-  Logger.log('Ready. Tabs: ' + Object.keys(HEADERS).join(', ') + '. Photo folder: ' + f.getUrl());
+  Logger.log('Ready. Tabs: ' + Object.keys(HEADERS).join(', ') + '. Photos are stored privately in Supabase Storage.');
+}
+
+
+/** Clear legacy Google Drive photo URLs from the old Accounts and Creator sheet rows. */
+function sanitizeLegacyPhotoData_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var accounts = ss.getSheetByName('Accounts');
+  if (accounts && accounts.getLastRow() > 1) {
+    var header = accounts.getRange(1, 1, 1, accounts.getLastColumn()).getValues()[0];
+    var photoCol = header.indexOf('photoMetadata') + 1;
+    var oldPhotoCol = header.indexOf('photo') + 1;
+    var col = photoCol || oldPhotoCol;
+    if (col > 0) accounts.getRange(2, col, accounts.getLastRow() - 1, 1).clearContent();
+  }
+  var creator = ss.getSheetByName('Creator');
+  if (creator && creator.getLastRow() > 1) {
+    var values = creator.getRange(2, 1, creator.getLastRow() - 1, 1).getValues();
+    for (var i = values.length - 1; i >= 0; i--) {
+      if (String(values[i][0]).toLowerCase() === 'photo') creator.deleteRow(i + 2);
+    }
+  }
 }
 
 /** Remove names and register numbers from older public analytics rows. */
@@ -64,7 +82,7 @@ function doPost(e) {
     switch (body.action) {
       case 'ping':
         Object.keys(HEADERS).forEach(function (n) { sheet_(ss, n); });
-        return out_({ ok: true, message: 'Connected to "' + ss.getName() + '". Accounts, Records, PublicLog and Creator tabs are ready; photos go to the Drive folder "' + PHOTO_FOLDER + '".' });
+        return out_({ ok: true, message: 'Connected to "' + ss.getName() + '". Accounts, Records, PublicLog and Creator tabs are ready. Photos remain in private Supabase Storage.' });
       case 'upsert':
         upsert_(sheet_(ss, d.sheet), d.id, d.row);
         return out_({ ok: true });
@@ -73,9 +91,6 @@ function doPost(e) {
         return out_({ ok: true });
       case 'bulk':
         bulk_(sheet_(ss, d.sheet), d.rows || []);
-        return out_({ ok: true });
-      case 'photo':
-        photo_(sheet_(ss, d.sheet), d);
         return out_({ ok: true });
       default:
         return out_({ ok: false, error: 'Unknown action: ' + body.action });
@@ -125,8 +140,7 @@ function find_(sh, id) {
 
 function upsert_(sh, id, row) {
   var r = find_(sh, id);
-  var cur = r > 0 ? sh.getRange(r, 1, 1, row.length).getValues()[0] : [];
-  var clean = row.map(function (v, i) { return v === KEEP ? (cur[i] !== undefined ? cur[i] : '') : v; });
+  var clean = row; // Sheets rows are full metadata snapshots; no Drive-photo preservation marker remains.
   if (r < 0) sh.appendRow(clean);
   else sh.getRange(r, 1, 1, clean.length).setValues([clean]);
 }
@@ -140,35 +154,4 @@ function bulk_(sh, rows) {
   var last = sh.getLastRow();
   if (last > 1) sh.getRange(2, 1, last - 1, sh.getMaxColumns()).clearContent();
   if (rows.length) sh.getRange(2, 1, rows.length, rows[0].length).setValues(rows);
-}
-
-/* ---------------------------------------------------------------- photos (Google Drive) */
-function folder_() {
-  var it = DriveApp.getFoldersByName(PHOTO_FOLDER);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(PHOTO_FOLDER);
-}
-
-/**
- * d = { sheet, id, col, filename, dataUrl }  -> saves the image in Drive and writes its link into row `id`, column `col`
- * d = { sheet, id, col, clear: true }        -> deletes the saved image and empties that cell
- */
-function photo_(sh, d) {
-  var row = find_(sh, d.id);
-  var colIndex = HEADERS[sh.getName()].indexOf(d.col) + 1;
-  if (row < 1 || colIndex < 1) throw new Error('Row "' + d.id + '" not found in ' + sh.getName() + ' (it is created first by the normal sync).');
-  var folder = folder_();
-  var base = String(d.filename || ('photo-' + d.id)).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 60);
-  trashOld_(folder, base + '.');
-  if (d.clear) { sh.getRange(row, colIndex).setValue(''); return; }
-  var m = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+\/=]+)$/.exec(String(d.dataUrl || ''));
-  if (!m) throw new Error('Photo must be a JPEG, PNG or WebP data URL.');
-  var ext = m[1] === 'image/png' ? 'png' : m[1] === 'image/webp' ? 'webp' : 'jpg';
-  var blob = Utilities.newBlob(Utilities.base64Decode(m[2]), m[1], base + '.' + ext);
-  var file = folder.createFile(blob);          // stays private: only you (the owner) can open it
-  sh.getRange(row, colIndex).setValue(file.getUrl());
-}
-
-function trashOld_(folder, prefix) {
-  var it = folder.getFiles();
-  while (it.hasNext()) { var f = it.next(); if (f.getName().indexOf(prefix) === 0) f.setTrashed(true); }
 }

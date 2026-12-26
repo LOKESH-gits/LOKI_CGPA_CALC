@@ -40,7 +40,7 @@ Flow after a calculation: **Save this calculation / Not now** → *Not now* goes
 ## Google Sheet (accounts auto-saved)
 
 Creator Studio → **Google Sheet** has the full guide and a *Copy Apps Script* button. In short: create a Sheet → Extensions › Apps Script → paste `apps-script/Code.gs`, change `SECRET` → run `setup()` once → Deploy as Web app (Execute as *Me*, access *Anyone*) → paste the URL + secret in Studio → *Test connection*. `setup()` clears legacy password-hash account rows and removes names/register numbers from historical public analytics rows.
-Tabs `Accounts` (incl. each person's description and photo link), `Records`, `PublicLog` and `Creator` (creator account + creator page text and photo link) are created automatically, and profile photos are stored in a private Drive folder called *LOKI_CGPA_CALC Photos*; every signup, profile edit, password reset, saved calculation and anonymous usage entry is pushed within seconds (retried automatically if Google is unreachable).
+Tabs `Accounts` (profile metadata only), `Records`, `PublicLog` and `Creator` (creator account + creator page text) are created automatically. Profile photos are stored in the private Supabase Storage bucket `profile-photos` and served through short-lived signed URLs; Google Sheets receives no image bytes, Drive links or Storage object paths. Signup, profile edits, password resets, saved calculations and anonymous usage entries are pushed within seconds (retried automatically if Google is unreachable).
 
 **Authentication credentials and password hashes are never sent to Google Sheets.** Passwords are scrypt-hashed in the private server-side application state; the creator can reset a password but cannot retrieve the original password.
 

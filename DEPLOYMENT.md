@@ -74,18 +74,18 @@ If the repository already exists, add its existing remote and push to the intend
 6. Test Creator Studio account editing, password reset, syllabus editing and audit log. Do not use real student data during this test.
 7. Check Render logs for database save/startup errors. The app must not be running in local JSON fallback in production.
 
-## E. Optional Google Sheets + Drive mirror
+## E. Optional Google Sheets metadata mirror
 
 1. Create a Google Sheet and open **Extensions → Apps Script**.
 2. Replace the Apps Script editor contents with `apps-script/Code.gs` from this project.
 3. Change `SECRET` from the placeholder to a long random value. Set the same value as Render's `SHEETS_SECRET`.
-4. Run `setup()` once from the Apps Script editor and approve Sheets/Drive permissions.
+4. Run `setup()` once from the Apps Script editor and approve Sheets permissions only.
    - This clears legacy rows from the Accounts tab if its old header contains `passwordHash`, because old password hashes must not remain in the Sheet.
    - It clears names and register numbers from historical PublicLog rows.
 5. Deploy → New deployment → Web app. Execute as **Me**. Access: **Anyone** (the endpoint is protected by the shared secret; do not share the secret).
 6. Copy the Web App URL ending `/exec` into Render as `SHEETS_WEBHOOK_URL`. Redeploy/restart if environment variables changed.
 7. Log in to Creator Studio → Google Sheet. Test connection, then use **Send everything now**.
-8. Confirm Accounts has no password/passwordHash column and PublicLog has no student names or register numbers. Confirm test photos reach the private Drive folder.
+8. Confirm Accounts has no password/passwordHash column and PublicLog has no student names or register numbers. Confirm Google Sheets contains profile metadata only; photos remain in the private Supabase Storage bucket.
 
 Google Sheets is a reporting mirror, not the primary database. Supabase remains the source of truth.
 
@@ -111,7 +111,7 @@ Google Sheets is a reporting mirror, not the primary database. Supabase remains 
 ## Known limits before production use
 
 - The Supabase adapter stores the app state in one JSONB row. It is suitable only for a small single-instance MVP; move to normalized tables and transactional writes before multi-instance scaling or significant user growth.
-- Profile photos are currently kept as image data URLs inside the app-state payload. They persist, but this is less efficient than migrating them to a private Supabase Storage bucket with signed URLs.
+- Profile photos use the private Supabase Storage bucket `profile-photos`, resumable TUS uploads, server-issued signed upload tickets, server-side object verification, and short-lived signed read URLs. The Supabase service-role key stays on the server.
 - Render Free spins down after inactivity and can take about a minute to wake. Local filesystem changes are ephemeral; production app data is therefore stored in Supabase.
 - `test/e2e.cjs` needs Playwright and a compatible browser. It is not included in the dependency-free `npm test` command.
 - BME Semester VII still has a source discrepancy: printed total 18 credits, listed course credits sum to 17. Verify against the official curriculum before enabling that semester for authoritative results.

@@ -1,5 +1,6 @@
 // Account holder area: dashboard, saved calculations and profile (with photo upload).
-import { h, btn, field, toast, openModal, confirmDialog, avatar, ring, lineChart, fileToDataUrl, fmtDate, revealOnScroll } from '../ui.js';
+import { h, btn, field, toast, openModal, confirmDialog, avatar, ring, lineChart, fmtDate, revealOnScroll } from '../ui.js';
+import { uploadProfilePhoto } from '../storage-upload.js';
 import { state, api, refreshMe, navigate, clearDraft } from '../store.js';
 import { shell, pageHead, identityFields } from '../components.js';
 import { planner } from './calc.js';
@@ -118,17 +119,15 @@ export function profileView() {
   const avatarHost = h('div');
   const paintAvatar = (src) => avatarHost.replaceChildren(avatar({ ...u, photo: src ?? u.photo }, 'xl'));
   paintAvatar();
-  const picker = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp,image/avif,image/heic', hidden: true });
+  const picker = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', hidden: true });
   const photoActions = h('div', { class: 'row' });
   const paintPhotoActions = () => photoActions.replaceChildren(
-    btn(pending ? 'Choose another' : 'Choose photo', { variant: pending ? 'ghost' : 'primary', onClick: () => picker.click() }),
-    pending ? btn('Save photo', { variant: 'primary', onClick: async () => { await api('/me/profile', { method: 'PUT', body: { photo: pending } }); pending = null; await refreshMe(); emitAuth(); toast('Photo updated', 'ok'); navigate('#/profile'); } }) : null,
-    pending ? btn('Cancel', { variant: 'ghost', onClick: () => { pending = null; paintAvatar(); paintPhotoActions(); } }) : null,
-    !pending && u.photo ? btn('Remove', { variant: 'danger', size: 'sm', onClick: async () => { await api('/me/profile', { method: 'PUT', body: { photo: '' } }); await refreshMe(); emitAuth(); toast('Photo removed'); navigate('#/profile'); } }) : null);
+    btn(pending ? 'Uploading…' : 'Choose photo', { variant: pending ? 'ghost' : 'primary', disabled: !!pending, onClick: () => picker.click() }),
+    !pending && u.photo ? btn('Remove', { variant: 'danger', size: 'sm', onClick: async () => { try { await api('/storage/profile-photo', { method: 'DELETE' }); await refreshMe(); emitAuth(); toast('Photo removed'); navigate('#/profile'); } catch (e) { toast(e.message, 'error'); } } }) : null);
   picker.addEventListener('change', async () => {
     const f = picker.files[0]; picker.value = '';
     if (!f) return;
-    try { pending = await fileToDataUrl(f, 320); paintAvatar(pending); paintPhotoActions(); } catch (e) { toast(e.message, 'error'); }
+    try { pending = true; paintPhotoActions(); const result = await uploadProfilePhoto(f, (p) => { photoActions.dataset.progress = `${p.percent}%`; }); await refreshMe(); emitAuth(); pending = null; toast('Photo uploaded', 'ok'); navigate('#/profile'); } catch (e) { pending = null; paintPhotoActions(); toast(e.message, 'error'); }
   });
   paintPhotoActions();
 

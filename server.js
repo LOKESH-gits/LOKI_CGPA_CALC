@@ -17,6 +17,113 @@ const PORT = Number(process.env.PORT) || 3000;
 const SUPABASE_URL = String(process.env.SUPABASE_URL || '').replace(/\/$/, '');
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || ''; // legacy env fallback
 const USE_SUPABASE = !!(SUPABASE_URL && SUPABASE_SECRET_KEY);
+
+// PRIVATE SUPABASE PROFILE PHOTO STORAGE
+const PHOTO_BUCKET = 'profile-photos';
+const PHOTO_MAX_BYTES = 50 * 1024 * 1024;
+const PHOTO_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+// Generate temporary access URLs for private profile photos.
+async function deleteStoredPhoto(objectPath) {
+  if (!objectPath) return false;
+
+  const path = String(objectPath);
+  const segments = path.split('/');
+
+  if (
+    path.startsWith('/') ||
+    path.includes('\\') ||
+    segments.length !== 2 ||
+    segments.some(part => !part || part === '.' || part === '..')
+  ) {
+    throw new HttpError(400, 'Invalid profile photo path.');
+  }
+
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  await storageRequest(
+    `/object/${PHOTO_BUCKET}/${encodedPath}`,
+    { method: 'DELETE' }
+  );
+
+  return true;
+}
+
+async function signedPhotoUrl(objectPath, expiresIn = 3600) {
+  if (!objectPath) return '';
+
+  const path = String(objectPath);
+  const segments = path.split('/');
+
+  if (
+    path.startsWith('/') ||
+    path.includes('\\') ||
+    segments.length !== 2 ||
+    segments.some(part => !part || part === '.' || part === '..')
+  ) {
+    throw new HttpError(400, 'Invalid profile photo path.');
+  }
+
+  const encodedPath = segments.map(encodeURIComponent).join('/');
+  const result = await storageRequest(
+    `/object/sign/${PHOTO_BUCKET}/${encodedPath}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        expiresIn: Math.max(60, Math.min(Number(expiresIn) || 3600, 86400))
+      })
+    }
+  );
+
+  if (!result || typeof result.signedURL !== 'string' || !result.signedURL) {
+    throw new HttpError(502, 'Supabase did not return a signed photo URL.');
+  }
+
+  return new URL(result.signedURL, `${SUPABASE_URL}/storage/v1/`).toString();
+}
+
+
+function storageAuthHeaders(extra = {}) {
+  if (!USE_SUPABASE) throw new HttpError(503, 'Supabase Storage is not configured.');
+  const headers = { apikey: SUPABASE_SECRET_KEY, ...extra };
+  if (!SUPABASE_SECRET_KEY.startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${SUPABASE_SECRET_KEY}`;
+  }
+  return headers;
+}
+
+async function storageRequest(endpoint, options = {}) {
+  const response = await fetch(`${SUPABASE_URL}/storage/v1${endpoint}`, {
+    ...options,
+    headers: storageAuthHeaders(options.headers || {}),
+    signal: AbortSignal.timeout(25000)
+  });
+  const raw = await response.text();
+  let data = {};
+  try { data = raw ? JSON.parse(raw) : {}; } catch {}
+  if (!response.ok) {
+    console.error('Supabase Storage request failed:', response.status);
+    throw new HttpError(502, 'Supabase photo storage request failed.');
+  }
+  return data;
+}
+
+function photoMime(value) {
+  const mime = String(value || '').toLowerCase().trim();
+  if (!PHOTO_MIME_TYPES.has(mime)) throw bad('Choose a JPEG, PNG or WebP image.');
+  return mime;
+}
+
+function photoExtension(mime) {
+  return mime === 'image/jpeg' ? 'jpg' : mime === 'image/png' ? 'png' : 'webp';
+}
+
+function photoObjectPath(ownerId, mime) {
+  const safeOwner = String(ownerId).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+  if (!safeOwner) throw bad('Invalid photo owner.');
+  return `${safeOwner}/${crypto.randomUUID()}.${photoExtension(mime)}`;
+}
+
 if (process.env.NODE_ENV === 'production' && !USE_SUPABASE) {
   throw new Error('Production requires SUPABASE_URL and SUPABASE_SECRET_KEY. Refusing to use ephemeral local JSON storage.');
 }
@@ -204,14 +311,11 @@ const bad = (msg, extra) => new HttpError(400, msg, extra);
 const str = (v, max) => String(v ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, max);
 const publicUser = (u) => u && ({
   id: u.id, username: u.username, name: u.name, regNo: u.regNo, dept: u.dept, year: u.year, email: u.email || '',
-  phone: u.phone || '', bio: u.bio || '', photo: u.photo || '', profilePublic: u.profilePublic === true, status: u.status || 'active', createdAt: u.createdAt, updatedAt: u.updatedAt,
+  phone: u.phone || '', bio: u.bio || '', photo: '', profilePublic: u.profilePublic === true, status: u.status || 'active', createdAt: u.createdAt, updatedAt: u.updatedAt,
 });
 // Public directory data is deliberately allow-listed. Never return register numbers,
 // email, phone, account status, password hashes, saved records or internal audit data.
-const directoryProfile = (u, includePhoto = false) => ({
-  id: u.id, name: u.name, dept: u.dept, year: u.year, bio: u.bio || '',
-  ...(includePhoto ? { photo: u.photo || '' } : {}),
-});
+const directoryProfile = (u) => ({ id: u.id, name: u.name, dept: u.dept, year: u.year, bio: u.bio || '' });
 const publicCreator = () => ({ ...db.creator.profile });
 const audit = (action, detail = '') => { db.audit.unshift({ id: uid('a'), ts: now(), action, detail: str(detail, 200) }); db.audit.length = Math.min(db.audit.length, 500); save(); };
 
@@ -224,12 +328,6 @@ function rateLimit(key, max, windowMs) {
 }
 setInterval(() => { const t = Date.now(); for (const [k, b] of buckets) if (b.reset < t) buckets.delete(k); }, 60000).unref();
 
-const PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
-function cleanPhoto(v, maxBytes = 450_000) {
-  if (v === '' || v == null) return '';
-  if (typeof v !== 'string' || !PHOTO_RE.test(v) || v.length > maxBytes * 1.37) throw bad('Photo must be a JPEG, PNG or WebP image under 450 KB.');
-  return v;
-}
 const ctxCalc = () => ({ syllabus: effectiveSyllabus(db.settings.syllabusOverrides), scale: db.settings.gradeScale });
 
 function cleanProfileFields(b, { requireAll = false } = {}) {
@@ -261,7 +359,6 @@ function cleanProfileFields(b, { requireAll = false } = {}) {
     if (out.phone && !/^[+0-9 ()-]{6,16}$/.test(out.phone)) throw bad('Enter a valid phone number.');
   }
   if (has('bio')) out.bio = str(b.bio, 200);
-  if (has('photo')) out.photo = cleanPhoto(b.photo);
   if (has('profilePublic')) out.profilePublic = b.profilePublic === true;
   return out;
 }
@@ -281,25 +378,23 @@ const usernameTaken = (u, exceptId) =>
 
 /* ============================================================== GOOGLE SHEETS */
 const YEAR = (n) => YEAR_LABELS[n - 1] || String(n);
-// '@keep' tells the Apps Script to leave the existing Drive link in that cell untouched (photos are sent as separate 'photo' jobs).
-const KEEP = '@keep';
-const rowUser = (u, bulk = false) => [u.id, u.username, u.name, u.regNo, u.dept, YEAR(u.year), u.email || '', u.phone || '', u.status || 'active', u.createdAt, u.updatedAt, u.bio || '', u.photo ? (bulk ? '' : KEEP) : ''];
-const CREATOR_KEYS = ['username', 'name', 'role', 'intro', 'philosophy', 'why', 'github', 'linkedin', 'email', 'photo'];
+// Google Sheets receives metadata only. Private photo bytes and Storage paths stay in the app database.
+const rowUser = (u) => [u.id, u.username, u.name, u.regNo, u.dept, YEAR(u.year), u.email || '', u.phone || '', u.status || 'active', u.createdAt, u.updatedAt, u.bio || '', ''];
+const CREATOR_KEYS = ['username', 'name', 'role', 'intro', 'philosophy', 'why', 'github', 'linkedin', 'email'];
 const creatorValue = (k) => {
   const p = db.creator.profile;
   if (k === 'username') return db.creator.username || '';
-  if (k === 'photo') return p.photo ? KEEP : '';
   if (['github', 'linkedin', 'email'].includes(k)) return p.links?.[k] || '';
   return p[k] || '';
 };
-const rowCreator = (k, bulk = false) => [k, bulk && k === 'photo' ? '' : creatorValue(k), db.creator.updatedAt || now()];
+const rowCreator = (k) => [k, creatorValue(k), db.creator.updatedAt || now()];
 const rowRecord = (r) => {
   const u = db.users.find((x) => x.id === r.userId);
   return [r.id, r.userId, u?.username || '', r.type.toUpperCase(), r.name, r.regNo, r.dept, YEAR(r.year), r.type === 'gpa' ? `Semester ${r.semester}` : 'All entered', r.credits, r.points, r.value, r.type === 'cgpa' ? r.percent : '', r.createdAt, JSON.stringify(r.type === 'gpa' ? r.rows.map((x) => [x.code, x.title, x.credits, x.grade]) : r.semRows.map((x) => [x.sem, x.gpa, x.credits]))];
 };
 const rowLog = (l) => [l.id, l.ts, l.source, l.type.toUpperCase(), l.name, l.regNo, l.dept, YEAR(l.year), l.semester || 'All entered', l.credits, l.value];
 const SHEET_HEADERS = {
-  Accounts: ['id', 'username', 'name', 'registerNo', 'department', 'year', 'email', 'phone', 'status', 'createdAt', 'updatedAt', 'bio', 'photo'],
+  Accounts: ['id', 'username', 'name', 'registerNo', 'department', 'year', 'email', 'phone', 'status', 'createdAt', 'updatedAt', 'bio', 'photoMetadata'],
   Records: ['id', 'userId', 'username', 'type', 'name', 'registerNo', 'department', 'year', 'semester', 'credits', 'gradePoints', 'result', 'percent', 'savedAt', 'details'],
   PublicLog: ['id', 'time', 'source', 'type', 'name', 'registerNo', 'department', 'year', 'semester', 'credits', 'result'],
   Creator: ['key', 'value', 'updatedAt'],
@@ -314,14 +409,6 @@ function enqueue(action, data) {
   if (db.outbox.length > 5000) db.outbox.splice(0, db.outbox.length - 5000);
   save();
   pump();
-}
-function withPhoto(job) {
-  const ref = job.data?.photoRef;
-  if (!ref) return job.data;
-  const { photoRef, ...rest } = job.data;
-  if (rest.clear) return rest;
-  const dataUrl = ref === 'creator' ? db.creator.profile.photo : db.users.find((x) => x.id === ref)?.photo;
-  return dataUrl ? { ...rest, dataUrl } : null;       // photo removed or account gone since it was queued -> nothing to send
 }
 async function postSheet(action, data) {
   const { url, secret } = sheetsCfg();
@@ -342,9 +429,9 @@ async function pump() {
   try {
     while (db.outbox.length) {
       const job = db.outbox[0];
+      if (job.action === 'photo') { db.outbox.shift(); save(); continue; } // discard legacy Drive-photo jobs from pre-migration backups
       try {
-        const payload = withPhoto(job);
-        if (payload) await postSheet(job.action, payload);
+        await postSheet(job.action, job.data);
         db.outbox.shift();
         Object.assign(db.settings.sheets, { lastOk: now(), lastError: '', sent: (db.settings.sheets.sent || 0) + 1 });
         save();
@@ -361,15 +448,9 @@ async function pump() {
     }
   } finally { pumping = false; }
 }
-const sheetUpsertUser = (u, { photo = false } = {}) => {
-  enqueue('upsert', { sheet: 'Accounts', id: u.id, row: rowUser(u) });
-  if (photo && u.photo) enqueue('photo', { sheet: 'Accounts', id: u.id, col: 'photo', filename: 'user-' + u.username, photoRef: u.id });
-  else if (photo) enqueue('photo', { sheet: 'Accounts', id: u.id, col: 'photo', clear: true });
-};
-const sheetSyncCreator = ({ photo = false } = {}) => {
+const sheetUpsertUser = (u) => enqueue('upsert', { sheet: 'Accounts', id: u.id, row: rowUser(u) });
+const sheetSyncCreator = () => {
   for (const k of CREATOR_KEYS) enqueue('upsert', { sheet: 'Creator', id: k, row: rowCreator(k) });
-  if (photo && db.creator.profile.photo) enqueue('photo', { sheet: 'Creator', id: 'photo', col: 'value', filename: 'creator-profile', photoRef: 'creator' });
-  else if (photo) enqueue('photo', { sheet: 'Creator', id: 'photo', col: 'value', clear: true });
 };
 const sheetUpsertRecord = (r) => enqueue('upsert', { sheet: 'Records', id: r.id, row: rowRecord(r) });
 setTimeout(pump, 3000).unref?.();
@@ -430,12 +511,12 @@ function sameOriginOk(req) {
 }
 
 /* ================================================================ API: public */
-route('GET', '/api/config', 'public', () => ({
+route('GET', '/api/config', 'public', async () => ({
   site: { name: db.settings.siteName, introLine1: db.settings.introLine1, introLine2: db.settings.introLine2, allowSignups: db.settings.allowSignups },
   gradeScale: db.settings.gradeScale,
   syllabus: effectiveSyllabus(db.settings.syllabusOverrides),
   depts: DEPT_ORDER, years: YEAR_LABELS,
-  creator: publicCreator(),
+  creator: { ...publicCreator(), photo: await signedPhotoUrl(db.creator.profile.photo || '').catch(() => '') },
   counts: { calculations: db.counters.public.gpa + db.counters.public.cgpa + db.counters.account.gpa + db.counters.account.cgpa },
 }));
 
@@ -453,10 +534,10 @@ route('GET', '/api/profiles', 'public', () => ({
     .slice(0, 40)
     .map(directoryProfile),
 }));
-route('GET', '/api/profiles/:id', 'public', ({ params }) => {
+route('GET', '/api/profiles/:id', 'public', async ({ params }) => {
   const u = db.users.find((x) => x.id === params.id && x.status === 'active' && x.profilePublic !== false);
   if (!u) throw new HttpError(404, 'This public profile is unavailable.');
-  return { profile: directoryProfile(u, true) };
+  return { profile: { ...directoryProfile(u), photo: await signedPhotoUrl(u.photo || '').catch(() => '') } };
 });
 
 route('POST', '/api/auth/signup', 'public', async ({ req, res, body }) => {
@@ -517,8 +598,9 @@ route('POST', '/api/log', 'public', ({ req, body, session }) => {
 /* ============================================================ API: account holder */
 route('PUT', '/api/me/profile', 'user', ({ body, session }) => {
   const u = session.user;
+  if (Object.prototype.hasOwnProperty.call(body, 'photo')) throw bad('Use the secure profile photo upload instead.');
   Object.assign(u, cleanProfileFields(body), { updatedAt: now() });
-  save(); sheetUpsertUser(u, { photo: body.photo !== undefined });
+  save(); sheetUpsertUser(u);
   return { user: publicUser(u) };
 });
 route('PUT', '/api/me/password', 'user', ({ body, session }) => {
@@ -532,7 +614,9 @@ route('PUT', '/api/me/password', 'user', ({ body, session }) => {
 route('DELETE', '/api/me', 'user', ({ req, res, body, session }) => {
   const u = session.user;
   if (!session.imp && !checkPw(String(body.password ?? ''), u.passHash)) throw new HttpError(403, 'Password is incorrect.');
+  const oldPhoto = u.photo || '';
   removeUser(u.id);
+  if (oldPhoto) deleteStoredPhoto(oldPhoto).catch((e) => console.error('Could not delete account photo:', e.message));
   endSession(req, res);
   return { ok: true };
 });
@@ -543,7 +627,6 @@ function removeUser(id) {
   db.users = db.users.filter((x) => x.id !== id);
   save();
   enqueue('upsert', { sheet: 'Accounts', id, row: [id, u.username, '', u.name, u.regNo, u.dept, YEAR(u.year), '', '', 'deleted', u.createdAt, now(), '', ''] });
-  if (u.photo) enqueue('photo', { sheet: 'Accounts', id, col: 'photo', clear: true });
 }
 
 route('GET', '/api/records', 'user', ({ session }) => ({
@@ -623,7 +706,8 @@ route('PUT', '/api/creator/users/:id', 'creator', ({ params, body }) => {
     f.status = body.status;
   }
   Object.assign(u, f, { updatedAt: now() });
-  save(); sheetUpsertUser(u, { photo: body.photo !== undefined }); audit('edit account', u.username);
+  if (Object.prototype.hasOwnProperty.call(body, 'photo')) throw bad('Creator cannot set account photo data.');
+  save(); sheetUpsertUser(u); audit('edit account', u.username);
   return { user: publicUser(u) };
 });
 route('PUT', '/api/creator/users/:id/password', 'creator', ({ params, body }) => {
@@ -637,7 +721,10 @@ route('PUT', '/api/creator/users/:id/password', 'creator', ({ params, body }) =>
 route('DELETE', '/api/creator/users/:id', 'creator', ({ params }) => {
   const u = db.users.find((x) => x.id === params.id);
   if (!u) throw new HttpError(404, 'Account not found.');
-  removeUser(u.id); audit('delete account', u.username);
+  const oldPhoto = u.photo || '';
+  removeUser(u.id);
+  if (oldPhoto) deleteStoredPhoto(oldPhoto).catch((e) => console.error('Could not delete account photo:', e.message));
+  audit('delete account', u.username);
   return { ok: true };
 });
 route('POST', '/api/creator/impersonate/:id', 'creator', ({ req, res, params }) => {
@@ -702,16 +789,16 @@ route('DELETE', '/api/creator/records/:id', 'creator', ({ params }) => {
   return { ok: true };
 });
 
-route('PUT', '/api/creator/profile', 'creator', ({ body }) => {
+route('PUT', '/api/creator/profile', 'creator', async ({ body }) => {
+  if (Object.prototype.hasOwnProperty.call(body, 'photo')) throw bad('Use the secure creator photo upload instead.');
   const p = db.creator.profile;
   const fields = { name: 60, role: 90, intro: 500, philosophy: 500, why: 700 };
   for (const [k, max] of Object.entries(fields)) if (body[k] !== undefined) p[k] = str(body[k], max);
   if (!p.name) throw bad('Name cannot be empty.');
-  if (body.photo !== undefined) p.photo = cleanPhoto(body.photo, 650_000);
   if (body.links) for (const k of ['github', 'linkedin', 'email']) if (body.links[k] !== undefined) p.links[k] = str(body.links[k], 120);
   db.creator.updatedAt = now();
-  save(); audit('edit creator page'); sheetSyncCreator({ photo: body.photo !== undefined });
-  return { creator: publicCreator() };
+  save(); audit('edit creator page'); sheetSyncCreator();
+  return { creator: { ...publicCreator(), photo: await signedPhotoUrl(p.photo || '').catch(() => '') } };
 });
 route('PUT', '/api/creator/site', 'creator', ({ body }) => {
   const s = db.settings;
@@ -790,11 +877,8 @@ route('POST', '/api/creator/sheets/resync', 'creator', async () => {
     await postSheet('bulk', { sheet: 'Creator', rows: CREATOR_KEYS.map((k) => rowCreator(k, true)) });
     await postSheet('bulk', { sheet: 'Records', rows: db.records.map(rowRecord) });
     await postSheet('bulk', { sheet: 'PublicLog', rows: db.log.slice().reverse().map(rowLog) });
-    for (const u of db.users) if (u.photo) enqueue('photo', { sheet: 'Accounts', id: u.id, col: 'photo', filename: 'user-' + u.username, photoRef: u.id });
-    if (db.creator.profile.photo) enqueue('photo', { sheet: 'Creator', id: 'photo', col: 'value', filename: 'creator-profile', photoRef: 'creator' });
     Object.assign(db.settings.sheets, { lastOk: now(), lastError: '' }); save(); audit('full sheet resync');
-    const np = db.users.filter((u) => u.photo).length + (db.creator.profile.photo ? 1 : 0);
-    return { ok: true, message: `Sent ${db.users.length} accounts, the creator page, ${db.records.length} records and ${db.log.length} log entries; ${np} photo(s) are uploading to Google Drive.` };
+    return { ok: true, message: `Sent ${db.users.length} accounts, the creator page, ${db.records.length} records and ${db.log.length} log entries. Photos remain in private Supabase Storage.` };
   } catch (e) {
     db.settings.sheets.lastError = e.message; save();
     throw new HttpError(502, e.message);
@@ -802,13 +886,190 @@ route('POST', '/api/creator/sheets/resync', 'creator', async () => {
 });
 route('GET', '/api/creator/apps-script', 'creator', () => ({ code: fs.readFileSync(path.join(ROOT, 'apps-script', 'Code.gs'), 'utf8') }));
 
+
+// CREATOR PAGE PHOTO UPLOAD — creator-only ticket and verified completion.
+route('POST', '/api/storage/creator-upload', 'creator', async ({ body }) => {
+  const mime = photoMime(body.contentType);
+  const size = Number(body.size);
+  if (!Number.isSafeInteger(size) || size < 1 || size > PHOTO_MAX_BYTES) throw bad('Photo must be between 1 byte and 50 MB.');
+  const objectPath = photoObjectPath('creator', mime);
+  const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
+  const result = await storageRequest(`/object/upload/sign/${PHOTO_BUCKET}/${encodedPath}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ upsert: false })
+  });
+  if (!result || typeof result.token !== 'string' || !result.token) throw new HttpError(502, 'Could not create a secure creator photo upload.');
+  const supabaseUrl = new URL(SUPABASE_URL);
+  const storageHost = supabaseUrl.hostname.endsWith('.supabase.co') ? supabaseUrl.hostname.replace(/\.supabase\.co$/, '.storage.supabase.co') : supabaseUrl.host;
+  return { upload: { endpoint: `${supabaseUrl.protocol}//${storageHost}/storage/v1/upload/resumable`, token: result.token,
+    ticket: sign({ r: 'creator-photo-upload', path: objectPath, mime, size }, 2 * 3600), path: objectPath,
+    contentType: mime, maxBytes: PHOTO_MAX_BYTES, chunkSize: 6 * 1024 * 1024 } };
+});
+route('POST', '/api/storage/creator-upload/complete', 'creator', async ({ body }) => {
+  const ticket = verify(String(body.ticket || ''));
+  const expectedPath = String(ticket?.path || '');
+  if (!ticket || ticket.r !== 'creator-photo-upload' || !expectedPath.startsWith('creator/') || expectedPath.includes('..') ||
+      !PHOTO_MIME_TYPES.has(ticket.mime) || !Number.isSafeInteger(ticket.size) || ticket.size < 1 || ticket.size > PHOTO_MAX_BYTES)
+    throw new HttpError(403, 'Creator photo upload ticket is invalid or expired.');
+  const encodedPath = expectedPath.split('/').map(encodeURIComponent).join('/');
+  const info = await storageRequest(`/object/info/${PHOTO_BUCKET}/${encodedPath}`, { method: 'GET' });
+  const metadata = info?.metadata || {};
+  const actualSize = Number(metadata.size);
+  const actualMime = String(metadata.mimetype || metadata.contentType || '').toLowerCase();
+  if (actualSize !== ticket.size || actualMime !== ticket.mime) throw bad('Uploaded creator photo does not match its upload ticket.');
+  const oldPhoto = db.creator.profile.photo || '';
+  db.creator.profile.photo = expectedPath; db.creator.updatedAt = now();
+  save(); audit('update creator photo'); sheetSyncCreator();
+  if (oldPhoto && oldPhoto !== expectedPath) deleteStoredPhoto(oldPhoto).catch((e) => console.error('Could not delete replaced creator photo:', e.message));
+  return { ok: true, path: expectedPath, photoUrl: await signedPhotoUrl(expectedPath).catch(() => '') };
+});
+route('DELETE', '/api/storage/creator-photo', 'creator', async () => {
+  const oldPhoto = db.creator.profile.photo || ''; db.creator.profile.photo = ''; db.creator.updatedAt = now();
+  save(); audit('remove creator photo'); sheetSyncCreator();
+  if (oldPhoto) await deleteStoredPhoto(oldPhoto).catch((e) => console.error('Could not delete creator photo:', e.message));
+  return { ok: true };
+});
+route('DELETE', '/api/storage/profile-photo', 'user', async ({ session }) => {
+  const oldPhoto = session.user.photo || ''; session.user.photo = ''; session.user.photoMeta = null; session.user.updatedAt = now();
+  save(); sheetUpsertUser(session.user);
+  if (oldPhoto) await deleteStoredPhoto(oldPhoto).catch((e) => console.error('Could not delete profile photo:', e.message));
+  return { ok: true };
+});
+
+// ================================================================
+// ACCOUNT HOLDER: PRIVATE PROFILE PHOTO UPLOAD TICKET
+route('POST', '/api/storage/profile-upload', 'user', async ({ body, session }) => {
+  const mime = photoMime(body.contentType);
+  const size = Number(body.size);
+
+  if (!Number.isSafeInteger(size) || size < 1 || size > PHOTO_MAX_BYTES) {
+    throw bad('Photo must be between 1 byte and 50 MB.');
+  }
+
+  if (!session?.user?.id) {
+    throw new HttpError(401, 'Please log in again.');
+  }
+
+  const objectPath = photoObjectPath(session.user.id, mime);
+  const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
+
+  const result = await storageRequest(
+    `/object/upload/sign/${PHOTO_BUCKET}/${encodedPath}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ upsert: false })
+    }
+  );
+
+  if (!result || typeof result.token !== 'string' || !result.token) {
+    console.error('Supabase did not return a signed upload token.');
+    throw new HttpError(502, 'Could not create a secure photo upload.');
+  }
+
+  const supabaseUrl = new URL(SUPABASE_URL);
+  const storageHost = supabaseUrl.hostname.endsWith('.supabase.co')
+    ? supabaseUrl.hostname.replace(/\.supabase\.co$/, '.storage.supabase.co')
+    : supabaseUrl.host;
+  const tusEndpoint = `${supabaseUrl.protocol}//${storageHost}/storage/v1/upload/resumable`;
+
+  return {
+    upload: {
+      endpoint: tusEndpoint,
+      token: result.token,
+      ticket: sign({
+        r: 'photo-upload',
+        id: session.user.id,
+        path: objectPath,
+        mime,
+        size
+      }, 2 * 3600),
+      path: objectPath,
+      contentType: mime,
+      maxBytes: PHOTO_MAX_BYTES,
+      chunkSize: 6 * 1024 * 1024
+    }
+  };
+});
+
+
+// Verify a completed private profile photo upload before accepting its path.
+route('POST', '/api/storage/profile-upload/complete', 'user', async ({ body, session }) => {
+  const ticket = verify(String(body.ticket || ''));
+
+  if (!ticket || ticket.r !== 'photo-upload' || ticket.id !== session.user.id) {
+    throw new HttpError(403, 'Photo upload ticket is invalid or expired.');
+  }
+
+  const expectedPath = String(ticket.path || '');
+  const ownerPrefix = `${session.user.id}/`;
+
+  if (
+    !expectedPath.startsWith(ownerPrefix) ||
+    expectedPath.includes('..') ||
+    !PHOTO_MIME_TYPES.has(ticket.mime) ||
+    !Number.isSafeInteger(ticket.size) ||
+    ticket.size < 1 ||
+    ticket.size > PHOTO_MAX_BYTES
+  ) {
+    throw new HttpError(403, 'Photo upload ticket is invalid.');
+  }
+
+  const encodedPath = expectedPath.split('/').map(encodeURIComponent).join('/');
+  const info = await storageRequest(
+    `/object/info/${PHOTO_BUCKET}/${encodedPath}`,
+    { method: 'GET' }
+  );
+
+  const metadata = info?.metadata || {};
+  const actualSize = Number(metadata.size);
+  const actualMime = String(metadata.mimetype || metadata.contentType || '').toLowerCase();
+
+  if (actualSize !== ticket.size || actualMime !== ticket.mime) {
+    throw new HttpError(400, 'Uploaded photo size or file type does not match its upload ticket.');
+  }
+
+  const previousPhoto = session.user.photo || '';
+
+  session.user.photo = expectedPath;
+  session.user.photoMeta = {
+    contentType: ticket.mime,
+    size: actualSize,
+    updatedAt: now()
+  };
+  session.user.updatedAt = now();
+  save(); sheetUpsertUser(session.user);
+
+  if (previousPhoto && previousPhoto !== expectedPath) {
+    try {
+      await deleteStoredPhoto(previousPhoto);
+    } catch (error) {
+      console.error('Could not delete replaced profile photo:', error.message);
+    }
+  }
+
+  let photoUrl = '';
+  try {
+    photoUrl = await signedPhotoUrl(expectedPath);
+  } catch (error) {
+    console.error('Could not create profile photo URL:', error.message);
+  }
+
+  return { ok: true, path: expectedPath, photoUrl };
+});
+
+// Return a temporary signed URL for the logged-in account holder's private photo.
+route('GET', '/api/me/photo', 'user', async ({ session }) => {
+  const photoUrl = await signedPhotoUrl(session.user.photo || '');
+  return { photoUrl };
+});
+
 /* ================================================================== STATIC + MAIN */
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.ico': 'image/x-icon', '.txt': 'text/plain; charset=utf-8', '.woff2': 'font/woff2' };
 const SEC_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+  'Content-Security-Policy': `default-src 'self'; img-src 'self' data: blob: https://*.supabase.co; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; connect-src 'self' https://*.supabase.co; frame-ancestors 'none'; base-uri 'self'; form-action 'self'`,
 };
 
 function sendJson(res, status, obj) {

@@ -5,6 +5,7 @@ const source = await readFile('public/js/storage-upload.js', 'utf8');
 const store = await readFile('public/js/store.js', 'utf8');
 
 const checks = [
+  ['Account-holder limit is 30 MB', /ACCOUNT_MAX_BYTES\s*=\s*30\s*\*\s*1024\s*\*\s*1024/],
   ['TUS Upload import', /import\s*\{\s*Upload\s*\}\s*from/],
   ['50 MB limit', /50\s*\*\s*1024\s*\*\s*1024/],
   ['JPEG support', /image\/jpeg/],

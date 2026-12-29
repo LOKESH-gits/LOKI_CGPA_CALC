@@ -1,6 +1,7 @@
 import { Upload } from './vendor/tus.js';
 
-const MAX_BYTES = 50 * 1024 * 1024;
+const ACCOUNT_MAX_BYTES = 30 * 1024 * 1024;
+const CREATOR_MAX_BYTES = 50 * 1024 * 1024;
 const ALLOWED_TYPES = new Set([
   'image/jpeg',
   'image/png',
@@ -33,8 +34,8 @@ export async function uploadProfilePhoto(file, onProgress = () => {}) {
     throw new Error('Choose a JPEG, PNG or WebP image.');
   }
 
-  if (!file.size || file.size > MAX_BYTES) {
-    throw new Error('Photo must be smaller than 50 MB.');
+  if (!file.size || file.size > ACCOUNT_MAX_BYTES) {
+    throw new Error('Photo must be smaller than 30 MB.');
   }
 
   const ticketResult = await postJson('/api/storage/profile-upload', {
@@ -98,7 +99,7 @@ export async function uploadCreatorPhoto(file, onProgress = () => {}) {
   if (!(file instanceof File)) throw new Error('Choose an image file.');
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type))
     throw new Error('Use a JPEG, PNG or WebP image.');
-  if (file.size < 1 || file.size > 50 * 1024 * 1024)
+  if (file.size < 1 || file.size > CREATOR_MAX_BYTES)
     throw new Error('Image must be smaller than 50 MB.');
 
   const ticketResult = await postJson('/api/storage/creator-upload', {

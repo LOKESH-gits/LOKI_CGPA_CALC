@@ -20,7 +20,8 @@ const USE_SUPABASE = !!(SUPABASE_URL && SUPABASE_SECRET_KEY);
 
 // PRIVATE SUPABASE PROFILE PHOTO STORAGE
 const PHOTO_BUCKET = 'profile-photos';
-const PHOTO_MAX_BYTES = 50 * 1024 * 1024;
+const ACCOUNT_PHOTO_MAX_BYTES = 30 * 1024 * 1024;
+const CREATOR_PHOTO_MAX_BYTES = 50 * 1024 * 1024;
 const PHOTO_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 // Generate temporary access URLs for private profile photos.
@@ -79,7 +80,15 @@ async function signedPhotoUrl(objectPath, expiresIn = 3600) {
     throw new HttpError(502, 'Supabase did not return a signed photo URL.');
   }
 
-  return new URL(result.signedURL, `${SUPABASE_URL}/storage/v1/`).toString();
+  const signedPath = String(result.signedURL);
+  if (/^https?:\/\//i.test(signedPath)) return new URL(signedPath).toString();
+
+  const relativePath = signedPath.replace(/^\/+/, '');
+  const storagePath = relativePath.startsWith('storage/v1/')
+    ? `/${relativePath}`
+    : `/storage/v1/${relativePath}`;
+
+  return new URL(storagePath, `${SUPABASE_URL}/`).toString();
 }
 
 
@@ -891,7 +900,7 @@ route('GET', '/api/creator/apps-script', 'creator', () => ({ code: fs.readFileSy
 route('POST', '/api/storage/creator-upload', 'creator', async ({ body }) => {
   const mime = photoMime(body.contentType);
   const size = Number(body.size);
-  if (!Number.isSafeInteger(size) || size < 1 || size > PHOTO_MAX_BYTES) throw bad('Photo must be between 1 byte and 50 MB.');
+  if (!Number.isSafeInteger(size) || size < 1 || size > CREATOR_PHOTO_MAX_BYTES) throw bad('Photo must be between 1 byte and 50 MB.');
   const objectPath = photoObjectPath('creator', mime);
   const encodedPath = objectPath.split('/').map(encodeURIComponent).join('/');
   const result = await storageRequest(`/object/upload/sign/${PHOTO_BUCKET}/${encodedPath}`, {
@@ -900,21 +909,21 @@ route('POST', '/api/storage/creator-upload', 'creator', async ({ body }) => {
   if (!result || typeof result.token !== 'string' || !result.token) throw new HttpError(502, 'Could not create a secure creator photo upload.');
   const supabaseUrl = new URL(SUPABASE_URL);
   const storageHost = supabaseUrl.hostname.endsWith('.supabase.co') ? supabaseUrl.hostname.replace(/\.supabase\.co$/, '.storage.supabase.co') : supabaseUrl.host;
-  return { upload: { endpoint: `${supabaseUrl.protocol}//${storageHost}/storage/v1/upload/resumable`, token: result.token,
+  return { upload: { endpoint: `${supabaseUrl.protocol}//${storageHost}/storage/v1/upload/resumable/sign`, token: result.token,
     ticket: sign({ r: 'creator-photo-upload', path: objectPath, mime, size }, 2 * 3600), path: objectPath,
-    contentType: mime, maxBytes: PHOTO_MAX_BYTES, chunkSize: 6 * 1024 * 1024 } };
+    contentType: mime, maxBytes: CREATOR_PHOTO_MAX_BYTES, chunkSize: 6 * 1024 * 1024 } };
 });
 route('POST', '/api/storage/creator-upload/complete', 'creator', async ({ body }) => {
   const ticket = verify(String(body.ticket || ''));
   const expectedPath = String(ticket?.path || '');
   if (!ticket || ticket.r !== 'creator-photo-upload' || !expectedPath.startsWith('creator/') || expectedPath.includes('..') ||
-      !PHOTO_MIME_TYPES.has(ticket.mime) || !Number.isSafeInteger(ticket.size) || ticket.size < 1 || ticket.size > PHOTO_MAX_BYTES)
+      !PHOTO_MIME_TYPES.has(ticket.mime) || !Number.isSafeInteger(ticket.size) || ticket.size < 1 || ticket.size > CREATOR_PHOTO_MAX_BYTES)
     throw new HttpError(403, 'Creator photo upload ticket is invalid or expired.');
   const encodedPath = expectedPath.split('/').map(encodeURIComponent).join('/');
   const info = await storageRequest(`/object/info/${PHOTO_BUCKET}/${encodedPath}`, { method: 'GET' });
   const metadata = info?.metadata || {};
-  const actualSize = Number(metadata.size);
-  const actualMime = String(metadata.mimetype || metadata.contentType || '').toLowerCase();
+  const actualSize = Number(metadata.size ?? info?.size);
+  const actualMime = String(metadata.mimetype || metadata.contentType || info?.content_type || info?.contentType || '').toLowerCase();
   if (actualSize !== ticket.size || actualMime !== ticket.mime) throw bad('Uploaded creator photo does not match its upload ticket.');
   const oldPhoto = db.creator.profile.photo || '';
   db.creator.profile.photo = expectedPath; db.creator.updatedAt = now();
@@ -941,8 +950,8 @@ route('POST', '/api/storage/profile-upload', 'user', async ({ body, session }) =
   const mime = photoMime(body.contentType);
   const size = Number(body.size);
 
-  if (!Number.isSafeInteger(size) || size < 1 || size > PHOTO_MAX_BYTES) {
-    throw bad('Photo must be between 1 byte and 50 MB.');
+  if (!Number.isSafeInteger(size) || size < 1 || size > ACCOUNT_PHOTO_MAX_BYTES) {
+    throw bad('Photo must be between 1 byte and 30 MB.');
   }
 
   if (!session?.user?.id) {
@@ -970,7 +979,7 @@ route('POST', '/api/storage/profile-upload', 'user', async ({ body, session }) =
   const storageHost = supabaseUrl.hostname.endsWith('.supabase.co')
     ? supabaseUrl.hostname.replace(/\.supabase\.co$/, '.storage.supabase.co')
     : supabaseUrl.host;
-  const tusEndpoint = `${supabaseUrl.protocol}//${storageHost}/storage/v1/upload/resumable`;
+  const tusEndpoint = `${supabaseUrl.protocol}//${storageHost}/storage/v1/upload/resumable/sign`;
 
   return {
     upload: {
@@ -985,7 +994,7 @@ route('POST', '/api/storage/profile-upload', 'user', async ({ body, session }) =
       }, 2 * 3600),
       path: objectPath,
       contentType: mime,
-      maxBytes: PHOTO_MAX_BYTES,
+      maxBytes: ACCOUNT_PHOTO_MAX_BYTES,
       chunkSize: 6 * 1024 * 1024
     }
   };
@@ -1009,7 +1018,7 @@ route('POST', '/api/storage/profile-upload/complete', 'user', async ({ body, ses
     !PHOTO_MIME_TYPES.has(ticket.mime) ||
     !Number.isSafeInteger(ticket.size) ||
     ticket.size < 1 ||
-    ticket.size > PHOTO_MAX_BYTES
+    ticket.size > ACCOUNT_PHOTO_MAX_BYTES
   ) {
     throw new HttpError(403, 'Photo upload ticket is invalid.');
   }
@@ -1021,8 +1030,8 @@ route('POST', '/api/storage/profile-upload/complete', 'user', async ({ body, ses
   );
 
   const metadata = info?.metadata || {};
-  const actualSize = Number(metadata.size);
-  const actualMime = String(metadata.mimetype || metadata.contentType || '').toLowerCase();
+  const actualSize = Number(metadata.size ?? info?.size);
+  const actualMime = String(metadata.mimetype || metadata.contentType || info?.content_type || info?.contentType || '').toLowerCase();
 
   if (actualSize !== ticket.size || actualMime !== ticket.mime) {
     throw new HttpError(400, 'Uploaded photo size or file type does not match its upload ticket.');

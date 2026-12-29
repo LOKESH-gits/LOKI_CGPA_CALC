@@ -9,6 +9,10 @@ const account = await readFile('public/js/views/account.js', 'utf8');
 const appsScript = await readFile('apps-script/Code.gs', 'utf8');
 
 const checks = [
+  ['Account server limit is 30 MB', /ACCOUNT_PHOTO_MAX_BYTES\s*=\s*30\s*\*\s*1024\s*\*\s*1024/],
+  ['Creator server limit is 50 MB', /CREATOR_PHOTO_MAX_BYTES\s*=\s*50\s*\*\s*1024\s*\*\s*1024/],
+  ['Account browser limit is 30 MB', /ACCOUNT_MAX_BYTES\s*=\s*30\s*\*\s*1024\s*\*\s*1024/],
+  ['Creator browser limit is 50 MB', /CREATOR_MAX_BYTES\s*=\s*50\s*\*\s*1024\s*\*\s*1024/],
   ['Account upload endpoint remains present', /profile-upload/],
   ['Account completion verification remains present', /profile-upload\/complete/],
   ['Creator uploader is exported', /export async function uploadCreatorPhoto/],

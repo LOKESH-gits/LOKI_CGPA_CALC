@@ -11,7 +11,7 @@ const checks = [
   ['PNG support', /image\/png/],
   ['WebP support', /image\/webp/],
   ['Secure ticket request', /\/api\/storage\/profile-upload/],
-  ['Signed upload token', /Authorization:\s*`Bearer \$\{config\.token\}`/],
+  ['Signed upload token', /['\"]x-signature['\"]:\s*config\.token/],
   ['Resumable chunk upload', /chunkSize:/],
   ['Upload completion verification', /profile-upload\/complete/],
   ['Upload progress callback', /onProgress\(bytesUploaded,\s*bytesTotal\)/],

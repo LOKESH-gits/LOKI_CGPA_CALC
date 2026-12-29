@@ -13,7 +13,7 @@ const checks = [
   ['Account completion verification remains present', /profile-upload\/complete/],
   ['Creator uploader is exported', /export async function uploadCreatorPhoto/],
   ['Creator upload requests a separate ticket', /api\/storage\/creator-upload/],
-  ['Creator upload uses a signed token', /Authorization:\s*`Bearer \$\{config\.token\}`/],
+  ['Creator upload uses a signed token', /['\"]x-signature['\"]:\s*config\.token/],
   ['Creator upload uses resumable TUS', /new Upload\(file/],
   ['Creator upload verifies completion', /creator-upload\/complete/],
   ['Creator upload ticket endpoint is creator-authenticated', /route\('POST', \'\/api\/storage\/creator-upload\', \'creator\'/],

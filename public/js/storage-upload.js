@@ -56,7 +56,7 @@ export async function uploadProfilePhoto(file, onProgress = () => {}) {
       uploadDataDuringCreation: true,
       removeFingerprintOnSuccess: true,
       headers: {
-        Authorization: `Bearer ${config.token}`
+        'x-signature': config.token
       },
       metadata: {
         bucketName: 'profile-photos',
@@ -116,7 +116,7 @@ export async function uploadCreatorPhoto(file, onProgress = () => {}) {
       retryDelays: [0, 1000, 3000, 5000, 10000],
       uploadDataDuringCreation: true,
       removeFingerprintOnSuccess: true,
-      headers: { Authorization: `Bearer ${config.token}` },
+      headers: { 'x-signature': config.token },
       metadata: {
         bucketName: 'profile-photos',
         objectName: config.path,
